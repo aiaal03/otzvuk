@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self'; media-src 'self' blob:; manifest-src 'self'; connect-src 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#040507">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="Увидеть звук. Акустическое сканирование комнаты с камерой и гироскопом iPhone.">
+  <title>Отзвук — сканер комнаты</title>
+  <link rel="apple-touch-icon" href="icon.png">
+  <link rel="icon" href="icon.png">
+  <link rel="manifest" href="app.webmanifest">
+  <link rel="stylesheet" href="app.css">
+  <script defer src="echo.js"></script>
+  <script defer src="walls.js"></script>
+  <script defer src="attitude.js"></script>
+  <script defer src="device.js"></script>
+  <script defer src="view.js"></script>
+  <script defer src="hud.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+<svg aria-hidden="true" class="symbols" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="mark" viewBox="0 0 40 40">
+    <path d="M4 18v4m5-10v16m5-22v28m5-22v16m5-11v6m5-11v16m5-12v8" stroke-width="2.8"/>
+  </symbol>
+  <symbol id="wave" viewBox="0 0 24 24">
+    <path d="M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4"/>
+  </symbol>
+  <symbol id="turn" viewBox="0 0 24 24">
+    <path d="M13 21a9 9 0 1 0-8-14M4 3v5h5M12 7v5l4 2"/>
+    <path d="M3 12v.2M4.5 17l.1.2M8 20l.2.1" stroke-width="2.6"/>
+  </symbol>
+  <symbol id="eye" viewBox="0 0 24 24">
+    <path d="M2 12Q12-2 22 12Q12 26 2 12Z"/><circle cx="12" cy="12" r="3.5"/>
+  </symbol>
+  <symbol id="box" viewBox="0 0 24 24">
+    <path d="m3 7 9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10"/>
+  </symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></symbol>
+  <symbol id="go" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path d="m7 4 12 8-12 8z"/></symbol>
+</svg>
+<video id="camera" autoplay muted playsinline aria-hidden="true"></video>
+<canvas id="scene" aria-label="Вид от первого лица"></canvas>
+<canvas id="bearings" aria-hidden="true"></canvas>
+<main id="screen">
+  <header>
+    <div class="brand">
+      <svg><use href="#mark"/></svg>
+      <h1>Отзвук</h1>
+    </div>
+    <nav>
+      <button id="colour" class="glass icon" hidden aria-label="Показать в цвете" aria-pressed="false"><svg><use href="#eye"/></svg></button>
+      <button id="info" class="glass icon" aria-label="Подсказки">?</button>
+      <button id="quit" class="glass icon" hidden aria-label="Остановить сеанс"><svg><use href="#close"/></svg></button>
+    </nav>
+  </header>
+  <div class="caption">
+    <span id="badge">Демо</span>
+    <span id="orient" hidden></span>
+  </div>
+  <canvas id="compass" aria-label="Угол поворота" hidden></canvas>
+  <section id="home">
+    <div class="intro">
+      <h2>Увидеть звук</h2>
+      <p>Белые волны на живом изображении.<br>Расстояния — по отражению звука.</p>
+    </div>
+    <button class="primary" id="start">Сканировать комнату <svg><use href="#go"/></svg></button>
+    <button class="link" id="demo"><svg><use href="#play"/></svg> Попробовать демо</button>
+  </section>
+  <section id="viewer" hidden>
+    <div id="readings" aria-live="polite" aria-atomic="true">
+      <div class="readout">
+        <div><p id="measurement">Ближайшее эхо</p><strong id="distance">—</strong></div>
+        <canvas id="returns" aria-label="Сила отражений по дальности"></canvas>
+      </div>
+      <p id="message"></p>
+    </div>
+    <div id="sequence" hidden>
+      <canvas id="path" aria-hidden="true"></canvas>
+      <div><strong id="step"></strong><p id="move"></p></div>
+    </div>
+    <footer>
+      <button class="action" id="automatic" aria-pressed="true">
+        <span class="icon glass"><svg><use href="#turn"/></svg></span>
+        <span id="autoLabel">Авто</span>
+      </button>
+      <button class="action" id="ping">
+        <span id="trigger"><svg><use href="#wave"/></svg></span>
+        <span id="pingLabel">Импульс</span>
+      </button>
+      <button class="action" id="plan">
+        <span class="icon glass"><svg><use href="#box"/></svg></span>
+        <span id="planLabel">Стены</span>
+      </button>
+    </footer>
+  </section>
+</main>
+<dialog id="sheet" aria-labelledby="sheetTitle">
+  <div class="sheetBody">
+    <header><h2 id="sheetTitle"></h2><button id="dismiss" class="icon glass" aria-label="Закрыть"><svg><use href="#close"/></svg></button></header>
+    <div id="content"></div>
+    <div id="choices"></div>
+  </div>
+</dialog>
+<noscript>Включи JavaScript для работы с датчиками телефона.</noscript>
+</body>
+</html>
