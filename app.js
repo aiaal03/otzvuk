@@ -14,7 +14,7 @@
   const notice = byId("notice");
   const caption = byId("caption");
   const draw = createView(scene, plan);
-  const period = 1850;
+  const period = 1500;
   let current;
 
   function stop(message = "") {
@@ -56,17 +56,8 @@
   const delta = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
 
   function trackChirps(s, pose, now) {
-    const elapsed = now - s.sent;
-    if (elapsed < 0 || elapsed > 745) return;
-    const burst = s.burst;
-    if (!pose.tracked || now - burst.last > 150) burst.gap = true;
-    if (Math.abs(pose.pitch) > 0.5) burst.tilted = true;
-    if (delta(pose.yaw, burst.start) > 0.155) burst.fast = true;
-    if (Math.abs(elapsed - 350) < burst.offset) {
-      burst.offset = Math.abs(elapsed - 350);
-      burst.yaw = pose.yaw;
-    }
-    burst.last = now;
+    const t = (now - s.sent) / 1000;
+    if (t >= 0 && t < 0.75) s.burst.push({t, yaw: pose.yaw, pitch: pose.pitch, tracked: pose.tracked});
   }
 
   function frame(s, now) {
@@ -74,77 +65,90 @@
     const pose = Attitude.read();
     trackChirps(s, pose, now);
     if (now - s.drawn >= 29) {
-      plan.hidden = !pose.tracked;
       draw(pose, s, now);
       s.drawn = now;
     }
     s.frame = requestAnimationFrame(t => frame(s, t));
   }
 
-  function updatePlan(s, now) {
-    const {yaw, fast, tilted, gap, last} = s.burst;
-    const peaks = s.peaks;
+  function matchingPeak(wall, {yaw, peaks}) {
+    const projection = wall.nx * Math.sin(yaw) + wall.ny * Math.cos(yaw);
+    const distance = wall.d - wall.radius * projection;
+    return peaks.find(p => Math.abs(p.distance - distance) < 0.11);
+  }
+
+  function updatePlan(s, now, {first, last, center, peaks}) {
     if (!Attitude.read().tracked) {
       s.points = [];
       s.walls = [];
       return "Разреши датчики поворота";
     }
-    if (tilted) return "Подними телефон";
-    if (gap || last - s.sent < 600) return "Жду датчики поворота";
-    if (fast) return "Повернись медленнее";
-    if (!peaks.length) return "Слабое эхо";
-
-    const x = Math.sin(yaw);
-    const y = Math.cos(yaw);
-    const matchingPeak = wall => {
-      const distance = wall.d - wall.radius * (wall.nx * x + wall.ny * y);
-      return peaks.find(p => Math.abs(p.distance - distance) < 0.11);
-    };
-
-    if (s.walls.length && !s.walls.some(matchingPeak) && now - s.confirmed > 9000) {
-      s.walls = [];
-      s.points = [];
+    const arc = s.burst.filter(p => p.t >= first - 0.04 && p.t <= last + 0.04);
+    if (!arc.length || arc[0].t > first + 0.08 || arc[arc.length - 1].t < last - 0.08 ||
+        arc.some((p, i) => !p.tracked || (i && p.t - arc[i - 1].t > 0.15))) {
+      return "Жду датчики поворота";
     }
-    const sector = (Math.round(yaw * 20 / Math.PI) + 40) % 40;
-    s.points = s.points.filter(p => now - p.time < 110000 && p.sector !== sector);
-    s.points.push({yaw, peaks, sector, time: now});
-    const fits = WallFit.solve(s.points);
-    if (fits.length) {
-      const previous = s.walls;
-      s.walls = fits.map(wall => {
-        const old = previous.find(p => p.nx * wall.nx + p.ny * wall.ny > 0.98
-          && Math.abs(p.d - wall.d) < 0.13);
-        return {...wall, seen: old?.seen ?? 0};
-      });
+    if (arc.some(p => Math.abs(p.pitch) > 0.5)) return "Поставь телефон вертикально";
+    if (arc.some(p => delta(p.yaw, arc[0].yaw) > 0.155)) return "Поворачивайся медленнее";
+    const {yaw} = arc.reduce((a, b) => Math.abs(a.t - center) < Math.abs(b.t - center) ? a : b);
+    const point = {yaw, peaks, time: now};
+    const overlaps = p => delta(yaw, p.yaw) < 8 * Math.PI / 180;
+    if (!s.points.some(p => overlaps(p) && now - p.time < 6000)) {
+      s.points = s.points.filter(p => !overlaps(p));
+      s.points.push(point);
+      const fits = WallFit.solve(s.points);
+      if (fits.length) {
+        s.walls = fits.map(wall => {
+          let seen = 0;
+          for (const p of s.points) if (matchingPeak(wall, p)) seen = p.time;
+          return {...wall, seen};
+        }).filter(wall => now - wall.seen < 45000);
+      }
     }
     for (const wall of s.walls) {
-      const hit = matchingPeak(wall);
+      const hit = matchingPeak(wall, point);
       wall.strength = hit?.strength ?? 0;
-      if (hit) wall.seen = s.confirmed = now;
+      if (hit) wall.seen = now;
     }
     if (s.walls.length) return "Примерный план";
     if (s.points.length < 3) return "Повернись на месте";
-    return s.points.length < 20 ? "Собираю план" : "Направление неизвестно";
+    return s.points.length < 12 ? "Собираю план" : "Направление неясно";
   }
 
   function receive(s, pcm, sr) {
     const now = performance.now();
+    s.points = s.points.filter(p => now - p.time < 110000);
+    s.walls = s.walls.filter(wall => now - wall.seen < 45000);
     let result;
     try {
       result = EchoDSP.analyze(pcm, sr);
     } catch (error) {
-      s.peaks = [];
+      s.weak = 0;
       if (error instanceof RangeError && s.gain > 1) {
-        s.gain--;
+        s.gain = Math.max(1, s.gain - 1);
         caption.textContent = "Уменьшаю громкость";
       } else {
         caption.textContent = error.message;
       }
       return;
     }
-    s.received = now;
-    s.peaks = result.peaks;
-    caption.textContent = updatePlan(s, now);
+    const {pulses, peaks, level} = result;
+    s.weak = peaks.length ? 0 : s.weak + 1;
+    let hint;
+    if (peaks.length) {
+      s.received = now;
+      s.peaks = peaks;
+      hint = updatePlan(s, now, result);
+    } else if (s.weak >= 2 && pulses >= 2 && level < 0.012 && s.gain < 4) {
+      s.gain += 0.5;
+      s.weak = 0;
+      hint = "Усиливаю сигнал";
+    } else if (pulses < 2) {
+      hint = s.weak < 3 ? "Слушаю ещё раз" : "Проверь динамик и кнопку «+»";
+    } else {
+      hint = "Эхо неразличимо";
+    }
+    caption.textContent = `Сигнал ${pulses}/5 · эхо ${peaks.length}\n${hint}`;
   }
 
   async function scan(s) {
@@ -153,15 +157,10 @@
     try {
       const {sr, pcm} = await SonarDevice.capture(s.gain, () => {
         s.sent = performance.now();
-        const pose = Attitude.read();
-        s.burst = {start: pose.yaw, last: s.sent, offset: Infinity};
-        trackChirps(s, pose, s.sent);
+        s.burst = [];
+        trackChirps(s, Attitude.read(), s.sent);
       });
       if (current !== s) return;
-      if (s.walls.length && performance.now() - s.confirmed > 16000) {
-        s.walls = [];
-        s.points = [];
-      }
       receive(s, pcm, sr);
       s.timer = setTimeout(() => scan(s), Math.max(150, period - (performance.now() - begin)));
     } catch (error) {
@@ -172,7 +171,7 @@
   start.onclick = async () => {
     if (current) return;
     const s = {gain: 3, drawn: -Infinity, sent: -Infinity, received: -Infinity,
-      confirmed: 0, peaks: [], points: [], walls: []};
+      weak: 0, peaks: [], points: [], walls: []};
     current = s;
     start.disabled = true;
     notice.textContent = "Проверяй стоя на месте. Препятствия могут остаться незаметными.";

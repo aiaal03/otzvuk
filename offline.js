@@ -2,7 +2,7 @@
 
 const scope = self.registration.scope;
 const prefix = "otzvuk:" + scope + "@";
-const release = "2";
+const release = "3";
 const version = prefix + release;
 
 function versioned(path) {

@@ -2,6 +2,8 @@ globalThis.EchoDSP = (() => {
   "use strict";
 
   const pulseTimes = [0, 0.151, 0.328, 0.487, 0.660];
+  const duration = 0.036;
+  const amplitude = 0.15;
   const soundSpeed = 343;
   const near = 0.5;
   const far = 6;
@@ -10,12 +12,12 @@ globalThis.EchoDSP = (() => {
     if (!Number.isFinite(sampleRate) || sampleRate < 16000 || sampleRate > 192000) {
       throw new Error("Нужен микрофон с частотой записи от 16 до 192 кГц. Отключи гарнитуру.");
     }
-    const signal = new Float32Array(Math.round(0.036 * sampleRate));
+    const signal = new Float32Array(Math.round(duration * sampleRate));
     for (let i = 0; i < signal.length; i++) {
       const fraction = i / (signal.length - 1);
       const window = 0.5 - 0.5 * Math.cos(2 * Math.PI * fraction);
       const phase = 2 * Math.PI * (i / sampleRate) * (2000 + 2500 * fraction);
-      signal[i] = 0.15 * window * Math.sin(phase);
+      signal[i] = amplitude * window * Math.sin(phase);
     }
     return signal;
   }
@@ -107,57 +109,83 @@ globalThis.EchoDSP = (() => {
     return best;
   }
 
-  function arrivals(envelope, sampleRate) {
-    const starts = pulseTimes.map(time => Math.round(time * sampleRate));
-    const lags = envelope.length - starts[starts.length - 1] - Math.ceil(0.109 * sampleRate);
-    const scores = new Float32Array(Math.min(lags, Math.ceil(0.6 * sampleRate)));
-    for (let i = 0; i < scores.length; i++) {
-      let largest = 0;
-      let total = 0;
-      for (const start of starts) {
-        const level = envelope[start + i];
-        largest = Math.max(level, largest);
-        total += level;
-      }
-      scores[i] = total - 0.99 * largest;
-    }
-    const strongest = maximumIndex(scores, 0, scores.length - 1);
-    const jitter = Math.round(0.0031 * sampleRate);
-    const anchors = starts.map(start => {
-      const center = start + strongest;
-      return maximumIndex(envelope, Math.max(0, center - jitter), center + jitter);
-    });
-    const lookback = Math.ceil(2 * far * sampleRate / soundSpeed);
-    const earlier = Float32Array.from({length: lookback + 2}, (_, delay) =>
-      median(anchors.map(index => envelope[index - delay] ?? 0)));
-    const floor = Math.max(0.3 * earlier[0], 0.025 * Math.max(...anchors.map(index => envelope[index])));
-    let advance = 0;
-    for (let i = lookback; i > 0.001 * sampleRate; i--) {
-      if (earlier[i] >= floor && earlier[i] > earlier[i + 1] && earlier[i] >= earlier[i - 1]) {
-        advance = i;
-        break;
-      }
-    }
-    const slack = Math.round(0.0004 * sampleRate);
-    const hits = anchors.map(anchor => {
-      const center = Math.max(0, anchor - advance);
-      const index = maximumIndex(envelope, Math.max(0, center - slack), center + slack);
+  function pulseCandidates(envelope, sampleRate) {
+    const candidates = [];
+    const block = Math.round(0.02 * sampleRate);
+    const end = envelope.length - Math.ceil(0.095 * sampleRate);
+    const region = Math.round(0.012 * sampleRate);
+    const spike = Math.round(0.0005 * sampleRate);
+    for (let start = 0; start < end; start += block) {
+      const index = maximumIndex(envelope, start, Math.min(start + block, end) - 1);
+      const level = envelope[index];
+      if (level < 0.0001 || (index && level < envelope[index - 1]) || level < envelope[index + 1]) continue;
       const tail = [];
-      for (let delay = 70; delay <= 105; delay += 0.5) {
+      for (let delay = 65; delay <= 95; delay += 0.5) {
         tail.push(envelope[index + Math.round(delay * sampleRate / 1000)]);
       }
-      return { index, level: envelope[index], noise: median(tail) };
-    });
-    const minimum = Math.max(0.0001, 0.12 * median(hits.map(hit => hit.level)));
-    const valid = hits.filter(hit => hit.level >= minimum && hit.level >= 9 * hit.noise);
-    if (valid.length < 4) {
-      throw new Error(`Принято ${valid.length} из 5 сигналов. Отключи наушники и проверь громкость.`);
+      const noise = median(tail);
+      if (level < 9 * noise) continue;
+      let power = 0;
+      let focused = 0;
+      for (let i = Math.max(0, index - region); i <= index + region; i++) {
+        const energy = envelope[i] ** 2;
+        power += energy;
+        if (Math.abs(i - index) <= spike) focused += energy;
+      }
+      if (focused >= 0.35 * power) candidates.push({index, level, noise});
     }
-    return valid;
+    const distinct = [];
+    candidates.sort((a, b) => b.level - a.level);
+    for (const hit of candidates) {
+      if (distinct.every(other => Math.abs(hit.index - other.index) > 0.09 * sampleRate)) {
+        distinct.push(hit);
+      }
+    }
+    return distinct;
+  }
+
+  function arrivals(envelope, sampleRate) {
+    const candidates = pulseCandidates(envelope, sampleRate);
+    const matches = candidates.flatMap(hit => pulseTimes.map(time => ({
+      ...hit, time, latency: hit.index / sampleRate - time - 0.12
+    }))).filter(m => m.latency >= -0.021 && m.latency <= 0.37);
+    let best = [];
+    let bestScore = -Infinity;
+    for (const {latency} of matches) {
+      const group = matches.filter(m => m.latency >= latency && m.latency <= latency + 0.041);
+      const minimum = 0.12 * median(group.map(m => m.level));
+      const hits = group.filter(m => m.level >= minimum);
+      const delays = hits.map(m => m.latency);
+      const spread = Math.max(...delays) - Math.min(...delays);
+      const score = hits.length - 2 * spread - Math.abs(median(delays) - 0.03);
+      if (score > bestScore) {
+        best = hits;
+        bestScore = score;
+      }
+    }
+    best.sort((a, b) => a.time - b.time);
+    if (best.length < 2) return best;
+    const lookback = Math.ceil(2 * far * sampleRate / soundSpeed);
+    const earlier = Float32Array.from({length: lookback + 2}, (_, delay) => {
+      const levels = best.map(hit => (envelope[hit.index - delay] ?? 0) / hit.level);
+      return best.length === 2 ? Math.min(...levels) : median(levels);
+    });
+    const slack = Math.round(0.0004 * sampleRate);
+    for (let i = lookback; i > 0.001 * sampleRate; i--) {
+      if (earlier[i] < 0.3 || earlier[i] <= earlier[i + 1] || earlier[i] < earlier[i - 1]) continue;
+      return best.map(hit => {
+        const center = Math.max(0, hit.index - i);
+        const index = maximumIndex(envelope, Math.max(0, center - slack), center + slack);
+        return {...hit, index, level: envelope[index]};
+      }).filter(hit => hit.level >= 0.0001 && hit.level >= 9 * hit.noise);
+    }
+    return best;
   }
 
   function findPeaks(traces, response, step, threshold) {
     const candidates = [];
+    const required = Math.max(2, traces.length - 1);
+    const minRatio = traces.length === 2 ? 5 : traces.length === 3 ? 3.5 : 2;
     const radius = Math.round(0.085 / step);
     const slack = Math.round(0.035 / step);
     for (let i = Math.round(near / step); i <= Math.round(far / step); i++) {
@@ -174,10 +202,10 @@ globalThis.EchoDSP = (() => {
       if (Math.max(lowBefore, lowAfter) > 0.8 * value) continue;
       const repeats = traces.filter(({ curve, noise }) => {
         const j = maximumIndex(curve, i - slack, i + slack);
-        return curve[j] > 2 * noise && curve[j] >= 0.45 * value &&
+        return curve[j] > minRatio * noise && curve[j] >= 0.45 * value &&
           curve[j] >= curve[j - 1] && curve[j] >= curve[j + 1];
       });
-      if (repeats.length < traces.length - 1) continue;
+      if (repeats.length < required) continue;
       const offset = 0.5 * (left - right) / (left - 2 * value + right);
       const distance = Math.max(near, Math.min(far, (i + offset) * step));
       candidates.push({ distance, strength: value });
@@ -212,6 +240,12 @@ globalThis.EchoDSP = (() => {
     if (silent) throw new Error("Микрофон передаёт тишину. Проверь доступ к нему и начни заново.");
     const envelope = matchedEnvelope(samples, pulse);
     const hits = arrivals(envelope, sampleRate);
+    const pulses = hits.length;
+    const level = pulses ? amplitude * median(hits.map(hit => hit.level)) : 0;
+    const center = pulses ? median(hits.map(hit => hit.time)) + duration / 2 : 0;
+    const first = pulses ? hits[0].time : 0;
+    const last = pulses ? hits[pulses - 1].time + duration : 0;
+    if (pulses < 2) return {peaks: [], pulses, level, center, first, last};
     const step = soundSpeed / (2 * sampleRate);
     const count = Math.ceil((far + 0.12) / step);
     const traces = hits.map(({ index, level, noise }) => ({
@@ -226,7 +260,7 @@ globalThis.EchoDSP = (() => {
     const peakScale = peaks.length ? peaks[0].strength : 1;
     for (const peak of peaks) peak.strength /= peakScale;
     peaks.sort((a, b) => a.distance - b.distance);
-    return { peaks, pulses: hits.length };
+    return {peaks, pulses, level, center, first, last};
   }
 
   return Object.freeze({ probe, analyze, pulseTimes: Object.freeze(pulseTimes) });

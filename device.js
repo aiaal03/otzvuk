@@ -58,7 +58,7 @@ globalThis.SonarDevice = (() => {
       return result;
     } finally {
       clearTimeout(timer);
-      disconnect(session);
+      if (session.recorder) session.recorder.port.onmessage = null;
       session.cancel = null;
     }
   }
@@ -125,15 +125,23 @@ globalThis.SonarDevice = (() => {
     await Promise.all([
       context.resume(),
       openDevices(session),
-      context.audioWorklet.addModule("./mic-worklet.js?v=2").catch(() => {
+      context.audioWorklet.addModule("./mic-worklet.js?v=3").catch(() => {
         throw new Error("Не удалось загрузить модуль записи. Обнови страницу и повтори.");
       })
     ]);
     if (active !== session) throw new Error(stopped);
     if (context.state !== "running") await context.resume();
     if (active !== session) throw new Error(stopped);
-    session.signal = EchoDSP.probe(context.sampleRate);
     session.source = context.createMediaStreamSource(new MediaStream([session.mic]));
+    session.recorder = new AudioWorkletNode(context, "echo-recorder", {
+      channelCount: 1,
+      channelCountMode: "explicit",
+      outputChannelCount: [1],
+      processorOptions: {signal: EchoDSP.probe(context.sampleRate)}
+    });
+    session.recorder.onprocessorerror = session.interrupt;
+    session.source.connect(session.recorder);
+    session.recorder.connect(context.destination);
     session.mic.onmute = session.interrupt;
     const micId = session.mic.getSettings().deviceId;
     session.deviceChange = () => {
@@ -165,16 +173,8 @@ globalThis.SonarDevice = (() => {
   }
 
   function record(session, gain, onEmit) {
-    const {context, source, signal} = session;
+    const {recorder} = session;
     return new Promise((resolve, reject) => {
-      const recorder = new AudioWorkletNode(context, "echo-recorder", {
-        channelCount: 1,
-        channelCountMode: "explicit",
-        outputChannelCount: [1],
-        processorOptions: {signal, gain}
-      });
-      session.recorder = recorder;
-      recorder.onprocessorerror = () => reject(new Error(lost));
       let sent = false;
       recorder.port.onmessage = ({data}) => {
         if (active !== session || session.recorder !== recorder) return;
@@ -188,8 +188,7 @@ globalThis.SonarDevice = (() => {
           reject(new Error("Сигнал не отправлен. Начни сканирование заново."));
         }
       };
-      source.connect(recorder);
-      recorder.connect(context.destination);
+      recorder.port.postMessage(gain);
     });
   }
 

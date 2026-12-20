@@ -75,6 +75,9 @@ button {
 figcaption {
   color: #d0d4da;
   font-size: 12px;
+  line-height: 1.4;
+  white-space: pre-line;
+  font-variant-numeric: tabular-nums;
   margin-top: 6px;
   text-shadow: 0 1px 4px black;
 }

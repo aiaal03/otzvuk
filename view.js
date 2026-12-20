@@ -3,6 +3,10 @@
 function createView(canvas, plan) {
   const turn = Math.PI * 2;
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  const arc = Array.from({length: 97}, (_, i) => {
+    const angle = Math.PI * (i / 96 - 0.5);
+    return [Math.sin(angle), Math.cos(angle)];
+  });
 
   function layer(element) {
     const w = element.clientWidth;
@@ -34,71 +38,46 @@ function createView(canvas, plan) {
     g.arc(0, 0, radius, 0, turn);
   }
 
-  function glow(g, radius, strength) {
-    circle(g, radius);
-    stroke(g, 14, 0.042 * strength);
-    stroke(g, 5, 0.16 * strength);
-    stroke(g, 1.6, strength);
-  }
-
-  function radiate(g, duration, reach) {
-    for (const onset of EchoDSP.pulseTimes) {
-      const time = duration - onset;
-      if (time <= 0 || time > 1.13) continue;
-      const progress = time / 1.13;
-      const radius = reduceMotion.matches ? 8 + onset * 20 : reach * progress;
-      circle(g, radius);
-      stroke(g, 1.1, 0.54 * (1 - progress));
-    }
-  }
-
-  function echoes(g, peaks, duration, size, mapped) {
-    if (duration < 0 || duration > 1.8) return;
-    const grow = reduceMotion.matches ? 1 : 1 - Math.exp(-2.3 * duration);
-    const fade = Math.min(1, (1.8 - duration) / 0.45) * (mapped ? 0.24 : 0.9);
-    for (const peak of peaks) {
-      const radius = size * grow * (0.075 + peak.distance / 8);
-      const light = (0.27 + 0.73 * Math.sqrt(peak.strength)) * fade;
-      circle(g, radius);
-      stroke(g, 7, light * 0.1);
-      stroke(g, 1.2, light);
-      if (radius < 8 || mapped) continue;
-      circle(g, radius - 4);
-      stroke(g, 0.8, 0.37 * light);
-      circle(g, radius - 7);
-      g.setLineDash([0.4, 4]);
-      stroke(g, 1, 0.42 * light);
-      g.setLineDash([]);
-    }
-  }
-
   function confidence(wall, now) {
     return wall.seen ? Math.exp(-Math.max(0, now - wall.seen) / 4800) : 0;
   }
 
-  function drawPlan(pose, s, now) {
+  function drawPlan(pose, s, now, fade) {
     const area = layer(plan);
     if (!area) return;
     const {g, w} = area;
     const rim = w / 2 - 4;
     circle(g, rim);
     stroke(g, 1, 0.3);
-    for (const point of s.points) {
+    for (const point of pose.tracked ? s.points : []) {
       const a = point.yaw - Math.PI / 2;
       g.beginPath();
       g.arc(0, 0, rim, a - 0.038, a + 0.038);
       stroke(g, 2.2, 0.68);
     }
-    const extent = Math.max(1.6, ...s.walls.map(wall => Math.hypot(wall.radius, wall.d)));
+    const walls = pose.tracked ? s.walls : [];
+    if (!walls.length && fade) {
+      for (const peak of s.peaks) {
+        circle(g, (rim - 4) * peak.distance / 6);
+        stroke(g, 1, fade * (0.14 + 0.38 * Math.sqrt(peak.strength)));
+      }
+    }
+    const extent = Math.max(1.6, ...walls.map(wall => Math.hypot(wall.radius, wall.d)));
     const unit = (rim - 9) / extent;
     g.setLineDash([2.9, 3.8]);
-    for (const wall of s.walls) {
+    for (const wall of walls) {
       g.beginPath();
       g.moveTo(unit * wall.start[0], -unit * wall.start[1]);
       g.lineTo(unit * wall.end[0], -unit * wall.end[1]);
-      stroke(g, 3, 0.52 + 0.48 * confidence(wall, now));
+      stroke(g, 3, 0.32 + 0.68 * confidence(wall, now));
     }
     g.setLineDash([]);
+    if (!pose.tracked) {
+      circle(g, 3);
+      g.globalAlpha = 1;
+      g.fill();
+      return;
+    }
     g.save();
     g.rotate(pose.yaw);
     g.beginPath();
@@ -112,60 +91,118 @@ function createView(canvas, plan) {
     g.restore();
   }
 
-  function surface(area, pose, wall, now) {
-    const {g, w, h} = area;
-    const focal = Math.max(w, h) * 0.69;
-    const eyeX = wall.radius * Math.sin(pose.yaw);
-    const eyeY = wall.radius * Math.cos(pose.yaw);
-    function project(point, z) {
-      const x = point[0] - eyeX;
-      const y = point[1] - eyeY;
-      const along = axis => axis[0] * x + axis[1] * y + axis[2] * z;
-      const depth = along(pose.forward);
-      if (depth < 0.10) return;
-      return [focal * along(pose.right) / depth, -focal * along(pose.up) / depth];
+  function floorRing({g, focal, horizon, w, h}, radius) {
+    g.beginPath();
+    const limit = w / 2 + 14;
+    for (const [x, y] of arc) {
+      const depth = 1 + radius * y;
+      const px = focal * radius * x / depth;
+      const py = horizon + (h / 2 - horizon) / depth;
+      if (px < -limit) g.moveTo(px, py);
+      else g.lineTo(px, py);
+      if (px > limit) break;
     }
+  }
 
-    const half = 0.42;
-    const corners = [
-      project(wall.start, half), project(wall.end, half),
-      project(wall.end, -half), project(wall.start, -half)
-    ];
-    if (corners.some(p => !p)) return;
-    if (corners.every(p => p[0] < -w / 2) || corners.every(p => p[0] > w / 2)) return;
-    const light = 0.42 + 0.58 * confidence(wall, now);
+  function glow(g, strength) {
+    stroke(g, 17, 0.04 * strength);
+    stroke(g, 6, 0.15 * strength);
+    stroke(g, 1.7, strength);
+  }
+
+  function fronts(elapsed) {
+    const radii = [];
+    for (const onset of EchoDSP.pulseTimes) {
+      const age = elapsed - onset;
+      if (age < 0 || age > 1.15) continue;
+      radii.push(reduceMotion.matches ? 0.3 + onset : age * (1.6 + 4.7 * age));
+    }
+    return radii;
+  }
+
+  function floor(area, radii, peaks, fade) {
+    const {g} = area;
+    for (const radius of radii) {
+      floorRing(area, radius);
+      const power = Math.max(0, 1 - radius / 8);
+      glow(g, power * 0.78);
+      for (let i = 1; i <= 4; i++) {
+        floorRing(area, radius * (1 - 0.019 * i));
+        g.setLineDash([0.5, 5 + i]);
+        stroke(g, 1, power * (0.38 - i * 0.05));
+      }
+      g.setLineDash([]);
+    }
+    if (!fade) return;
+    for (const peak of peaks) {
+      const touched = radii.some(r => Math.abs(r - peak.distance) < 0.25);
+      const light = fade * (0.24 + 0.76 * Math.sqrt(peak.strength));
+      floorRing(area, peak.distance);
+      glow(g, (touched ? 1 : 0.7) * light);
+      g.setLineDash([0.7, 4.2]);
+      for (let i = 1; i <= 6; i++) {
+        floorRing(area, peak.distance * (1 - i * 0.028));
+        g.lineDashOffset = i * 1.8;
+        stroke(g, 1.4, (0.72 - i * 0.093) * light);
+      }
+      g.setLineDash([]);
+    }
+  }
+
+  function surface({g, w, h, focal, horizon}, yaw, wall, radii, now) {
+    const sin = Math.sin(yaw);
+    const cos = Math.cos(yaw);
+    const project = (x, y) => {
+      const depth = x * sin + y * cos - wall.radius;
+      const offset = x * cos - y * sin;
+      return {
+        x: focal * offset / (1 + depth),
+        y: horizon + (h / 2 - horizon) / (1 + depth),
+        scale: focal / (1 + depth),
+        distance: Math.hypot(depth, offset),
+        depth
+      };
+    };
+    const a = project(...wall.start);
+    const b = project(...wall.end);
+    if (Math.min(a.depth, b.depth) < 0.05 || Math.max(a.x, b.x) < -w / 2 || Math.min(a.x, b.x) > w / 2) return;
+    const light = confidence(wall, now);
+    if (light < 0.025) return;
+    const height = 1.55;
     g.save();
     g.beginPath();
-    g.moveTo(...corners[0]);
-    for (const p of corners.slice(1)) g.lineTo(...p);
+    g.moveTo(a.x, a.y);
+    g.lineTo(b.x, b.y);
+    g.lineTo(b.x, b.y - height * b.scale);
+    g.lineTo(a.x, a.y - height * a.scale);
     g.closePath();
     g.clip();
-    const rows = Math.max(8, Math.min(60, Math.round(
-      Math.hypot(corners[0][0] - corners[3][0], corners[0][1] - corners[3][1]) / 11
-    )));
-    for (let j = -rows; j <= rows; j++) {
-      const t = j / rows;
-      const a = project(wall.start, half * t);
-      const b = project(wall.end, half * t);
+    g.fillStyle = "#000";
+    g.globalAlpha = light * 0.92;
+    g.fill();
+
+    const rows = Math.min(135, Math.ceil(height * Math.max(a.scale, b.scale) / 5));
+    for (let j = 0; j < rows; j++) {
+      const z = j * height / rows;
       g.beginPath();
-      g.moveTo(...a);
-      g.lineTo(...b);
-      const density = Math.max(4, Math.hypot(a[0] - b[0], a[1] - b[1]) / 70);
-      g.setLineDash([]);
-      stroke(g, 5, 0.065 * light * (1 - t * t));
-      g.setLineDash(j ? [0.6, density] : [5, 6]);
-      g.lineDashOffset = j % 2 ? density * 0.5 : 0;
-      stroke(g, j ? 1.6 : 2.5, light * (j ? 0.83 * (1 - t * t) : 1));
+      g.moveTo(a.x, a.y - z * a.scale);
+      g.lineTo(b.x, b.y - z * b.scale);
+      g.setLineDash(j ? [0.6, 4.3] : [5, 5]);
+      g.lineDashOffset = j % 2 ? 2.45 : 0;
+      stroke(g, j ? 1.55 : 4, light * (1 - (j / rows) ** 2) * (j ? 0.76 : 1));
     }
     g.setLineDash([]);
-    const age = (now - wall.seen) / 1000;
-    if (wall.strength && age >= 0 && age < 1.8) {
-      const reach = Math.hypot(w, h) / 2;
-      for (const onset of EchoDSP.pulseTimes) {
-        const radius = reach * (reduceMotion.matches ? 0.3 + onset : age - onset);
-        if (radius <= 0 || radius > reach) continue;
-        glow(g, radius, light);
+    for (const radius of radii) {
+      if (radius > Math.max(a.distance, b.distance) + height) continue;
+      g.beginPath();
+      for (let i = 0; i <= 24; i++) {
+        const t = i / 24;
+        const x = wall.start[0] + (wall.end[0] - wall.start[0]) * t;
+        const y = wall.start[1] + (wall.end[1] - wall.start[1]) * t;
+        const p = project(x, y);
+        g.lineTo(p.x, p.y - (radius - p.distance) * p.scale);
       }
+      glow(g, light * (0.5 + 0.5 * Math.sqrt(wall.strength)));
     }
     g.restore();
   }
@@ -174,13 +211,20 @@ function createView(canvas, plan) {
     const area = layer(canvas);
     if (!area) return;
     const {g, w, h} = area;
+    const pitch = pose.tracked ? pose.pitch : 0;
+    area.horizon = h * (-0.19 + Math.max(-0.13, Math.min(0.24, pitch * 0.42)));
+    area.focal = Math.max(h * 0.70, w * 0.56);
+    const age = (now - s.received) / 1000;
+    const fade = Math.min(1, Math.max(0, 1.6 - age / 2));
+    const radii = fronts((now - s.sent) / 1000);
+    drawPlan(pose, s, now, fade);
+    floor(area, radii, s.peaks, fade);
     if (pose.tracked) {
-      drawPlan(pose, s, now);
-      for (const wall of s.walls) surface(area, pose, wall, now);
+      for (const wall of s.walls) surface(area, pose.yaw, wall, radii, now);
     }
-    radiate(g, (now - s.sent) / 1000, Math.hypot(w, h) / 2);
-    echoes(g, s.peaks, (now - s.received) / 1000, Math.min(w, h), pose.tracked && s.walls.length);
-    glow(g, 3, 1);
+    g.beginPath();
+    g.arc(0, h / 2, 5, 0, turn);
+    glow(g, 1);
     g.fill();
   };
 }
