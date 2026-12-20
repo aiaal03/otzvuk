@@ -15,9 +15,14 @@
   const caption = byId("caption");
   const draw = createView(scene, plan);
   const period = 1500;
+  const checking = location.hash === "#check";
+  const instructions = checking
+    ? "Проверка звука и поворота · 35 с. Стоя на месте, медленно повернись с телефоном перед собой. В конце появится отчёт."
+    : "";
+  notice.textContent = instructions;
   let current;
 
-  function stop(message = "") {
+  function stop(message = instructions) {
     if (!current) return;
     cancelAnimationFrame(current.frame);
     clearTimeout(current.timer);
@@ -149,6 +154,7 @@
       hint = "Эхо неразличимо";
     }
     caption.textContent = `Сигнал ${pulses}/5 · эхо ${peaks.length}\n${hint}`;
+    return result;
   }
 
   async function scan(s) {
@@ -161,7 +167,19 @@
         trackChirps(s, Attitude.read(), s.sent);
       });
       if (current !== s) return;
-      receive(s, pcm, sr);
+      const gain = s.gain;
+      const result = receive(s, pcm, sr);
+      if (s.check) {
+        const accepted = s.points.some(p => p.peaks === result?.peaks);
+        const left = s.check.collect(s.burst, result, accepted, gain, sr, pcm);
+        if (!left) {
+          stop("");
+          start.hidden = true;
+          s.check.show(s.walls, s.points);
+          return;
+        }
+        caption.textContent += `\nПроверка · ещё ${Math.ceil(left * period / 1000)} с`;
+      }
       s.timer = setTimeout(() => scan(s), Math.max(150, period - (performance.now() - begin)));
     } catch (error) {
       if (current === s) stop(error.message);
@@ -172,6 +190,7 @@
     if (current) return;
     const s = {gain: 3, drawn: -Infinity, sent: -Infinity, received: -Infinity,
       weak: 0, peaks: [], points: [], walls: []};
+    if (checking) s.check = createCheck();
     current = s;
     start.disabled = true;
     notice.textContent = "Проверяй стоя на месте. Препятствия могут остаться незаметными.";

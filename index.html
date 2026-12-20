@@ -13,13 +13,14 @@
   <link rel="apple-touch-icon" href="icon.png">
   <link rel="icon" href="icon.png">
   <link rel="manifest" href="app.webmanifest">
-  <link rel="stylesheet" href="app.css?v=3">
-  <script defer src="echo.js?v=3"></script>
-  <script defer src="walls.js?v=3"></script>
-  <script defer src="attitude.js?v=3"></script>
-  <script defer src="device.js?v=3"></script>
-  <script defer src="view.js?v=3"></script>
-  <script defer src="app.js?v=3"></script>
+  <link rel="stylesheet" href="app.css?v=4">
+  <script defer src="echo.js?v=4"></script>
+  <script defer src="walls.js?v=4"></script>
+  <script defer src="attitude.js?v=4"></script>
+  <script defer src="device.js?v=4"></script>
+  <script defer src="view.js?v=4"></script>
+  <script defer src="check.js?v=4"></script>
+  <script defer src="app.js?v=4"></script>
 </head>
 <body>
 <main>
@@ -36,6 +37,12 @@
     Начать
   </button>
   <p id="notice" role="status"></p>
+  <section id="report" hidden>
+    <h1>Проверка сканера</h1>
+    <p id="stats"></p>
+    <canvas id="code" width="66" height="98" aria-label="Код отчёта"></canvas>
+    <p>Сделай скриншот для разбора в чате.<br>В коде только показатели звука и поворота.</p>
+  </section>
 </main>
 <noscript>Включи JavaScript для работы с датчиками телефона.</noscript>
 </body>

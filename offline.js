@@ -2,7 +2,7 @@
 
 const scope = self.registration.scope;
 const prefix = "otzvuk:" + scope + "@";
-const release = "3";
+const release = "4";
 const version = prefix + release;
 
 function versioned(path) {
@@ -15,7 +15,7 @@ const home = versioned("./");
 const pages = new Set([scope, home, new URL("index.html", scope).href, versioned("index.html")]);
 const assets = new Set([
   ...["app.css", "app.js", "attitude.js", "device.js", "echo.js", "walls.js",
-      "view.js", "mic-worklet.js"].map(versioned),
+      "view.js", "check.js", "mic-worklet.js"].map(versioned),
   ...["app.webmanifest", "icon.png"].map(path => new URL(path, scope).href)
 ]);
 

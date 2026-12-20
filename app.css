@@ -108,3 +108,17 @@ figcaption {
   #start { width: 110px }
   #notice { top: calc(50% + 76px); width: min(96%, 440px); background: black }
 }
+#report { text-align: center; padding: 12px; width: 100% }
+#report h1 { font-size: 19px; margin: 0 }
+#report p { font-size: 13px; line-height: 1.45; white-space: pre-line; margin: 8px 0; color: #d5dbe2 }
+#code {
+  display: block;
+  width: min(86vw, 43dvh, 378px);
+  height: auto;
+  margin: 10px auto;
+  image-rendering: pixelated;
+}
+@media (orientation: landscape) and (max-height: 540px) {
+  #report { display: grid; grid-template-columns: 1fr auto; align-items: center }
+  #code { grid-column: 2; grid-row: 1 / 4; width: 53dvh }
+}

@@ -125,7 +125,7 @@ globalThis.SonarDevice = (() => {
     await Promise.all([
       context.resume(),
       openDevices(session),
-      context.audioWorklet.addModule("./mic-worklet.js?v=3").catch(() => {
+      context.audioWorklet.addModule("./mic-worklet.js?v=4").catch(() => {
         throw new Error("Не удалось загрузить модуль записи. Обнови страницу и повтори.");
       })
     ]);

@@ -16,7 +16,7 @@ globalThis.EchoDSP = (() => {
     for (let i = 0; i < signal.length; i++) {
       const fraction = i / (signal.length - 1);
       const window = 0.5 - 0.5 * Math.cos(2 * Math.PI * fraction);
-      const phase = 2 * Math.PI * (i / sampleRate) * (2000 + 2500 * fraction);
+      const phase = 2 * Math.PI * (i / sampleRate) * (200 + 3600 * fraction);
       signal[i] = amplitude * window * Math.sin(phase);
     }
     return signal;
@@ -187,7 +187,7 @@ globalThis.EchoDSP = (() => {
     const required = Math.max(2, traces.length - 1);
     const minRatio = traces.length === 2 ? 5 : traces.length === 3 ? 3.5 : 2;
     const radius = Math.round(0.085 / step);
-    const slack = Math.round(0.035 / step);
+    const slack = Math.round((traces.length >= 4 ? 0.05 : 0.035) / step);
     for (let i = Math.round(near / step); i <= Math.round(far / step); i++) {
       const value = response[i];
       const left = response[i - 1];
