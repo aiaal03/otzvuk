@@ -109,7 +109,7 @@ globalThis.EchoDSP = (() => {
 
   function arrivals(envelope, sampleRate) {
     const starts = pulseTimes.map(time => Math.round(time * sampleRate));
-    const lags = envelope.length - starts[starts.length - 1] - Math.ceil(0.106 * sampleRate);
+    const lags = envelope.length - starts[starts.length - 1] - Math.ceil(0.109 * sampleRate);
     const scores = new Float32Array(Math.min(lags, Math.ceil(0.6 * sampleRate)));
     for (let i = 0; i < scores.length; i++) {
       let largest = 0;
@@ -119,21 +119,28 @@ globalThis.EchoDSP = (() => {
         largest = Math.max(level, largest);
         total += level;
       }
-      scores[i] = total - largest;
+      scores[i] = total - 0.99 * largest;
     }
     const strongest = maximumIndex(scores, 0, scores.length - 1);
-    let anchor = strongest;
-    const first = Math.max(0, strongest - Math.ceil(2 * far * sampleRate / soundSpeed));
-    for (let i = first; i < strongest - 0.001 * sampleRate; i++) {
-      if (scores[i] >= 0.3 * scores[strongest] &&
-          (i === 0 || scores[i] > scores[i - 1]) && scores[i] >= scores[i + 1]) {
-        anchor = i;
+    const jitter = Math.round(0.0031 * sampleRate);
+    const anchors = starts.map(start => {
+      const center = start + strongest;
+      return maximumIndex(envelope, Math.max(0, center - jitter), center + jitter);
+    });
+    const lookback = Math.ceil(2 * far * sampleRate / soundSpeed);
+    const earlier = Float32Array.from({length: lookback + 2}, (_, delay) =>
+      median(anchors.map(index => envelope[index - delay] ?? 0)));
+    const floor = Math.max(0.3 * earlier[0], 0.025 * Math.max(...anchors.map(index => envelope[index])));
+    let advance = 0;
+    for (let i = lookback; i > 0.001 * sampleRate; i--) {
+      if (earlier[i] >= floor && earlier[i] > earlier[i + 1] && earlier[i] >= earlier[i - 1]) {
+        advance = i;
         break;
       }
     }
     const slack = Math.round(0.0004 * sampleRate);
-    const hits = starts.map(start => {
-      const center = start + anchor;
+    const hits = anchors.map(anchor => {
+      const center = Math.max(0, anchor - advance);
       const index = maximumIndex(envelope, Math.max(0, center - slack), center + slack);
       const tail = [];
       for (let delay = 70; delay <= 105; delay += 0.5) {
@@ -144,7 +151,7 @@ globalThis.EchoDSP = (() => {
     const minimum = Math.max(0.0001, 0.12 * median(hits.map(hit => hit.level)));
     const valid = hits.filter(hit => hit.level >= minimum && hit.level >= 9 * hit.noise);
     if (valid.length < 4) {
-      throw new Error("Сигнал слабый или прерывистый. Отключи наушники и повтори замер, не закрывая динамик и микрофон.");
+      throw new Error(`Принято ${valid.length} из 5 сигналов. Отключи наушники и проверь громкость.`);
     }
     return valid;
   }
@@ -192,14 +199,17 @@ globalThis.EchoDSP = (() => {
     const pulse = chirp(sampleRate);
     if (!(samples instanceof Float32Array) || samples.length < sampleRate * 0.81 ||
         samples.length > sampleRate * 3 || !samples.every(Number.isFinite)) {
-      throw new Error("Запись прервалась. Оставь приложение открытым и повтори замер.");
+      throw new Error("Запись прервалась. Оставь приложение открытым.");
     }
     let clipped = 0;
+    let silent = true;
     for (const sample of samples) {
+      if (sample !== 0) silent = false;
       if (Math.abs(sample) >= 0.995 && ++clipped >= 3) {
-        throw new Error("Перегрузка микрофона. Убавь громкость и повтори замер.");
+        throw new RangeError("Перегрузка микрофона. Убавь громкость боковой кнопкой телефона.");
       }
     }
+    if (silent) throw new Error("Микрофон передаёт тишину. Проверь доступ к нему и начни заново.");
     const envelope = matchedEnvelope(samples, pulse);
     const hits = arrivals(envelope, sampleRate);
     const step = soundSpeed / (2 * sampleRate);
@@ -216,32 +226,8 @@ globalThis.EchoDSP = (() => {
     const peakScale = peaks.length ? peaks[0].strength : 1;
     for (const peak of peaks) peak.strength /= peakScale;
     peaks.sort((a, b) => a.distance - b.distance);
-    const profile = Array(121).fill(0);
-    const scale = Math.max(maximum, 3 * threshold);
-    for (let i = Math.round(near / step); i <= Math.round(far / step); i++) {
-      const bin = Math.round(i * step / 0.05);
-      profile[bin] = Math.max(profile[bin], response[i] / scale);
-    }
-    return { peaks, profile, pulses: hits.length };
+    return { peaks, pulses: hits.length };
   }
 
-  function simulate(sampleRate, distances) {
-    if (!Array.isArray(distances) || distances.length > 24 ||
-        !distances.every(d => Number.isFinite(d) && d >= 0 && d <= 15)) {
-      throw new Error("Проверь расстояния в модели комнаты.");
-    }
-    const signal = probe(sampleRate);
-    const start = Math.round(0.13 * sampleRate);
-    const samples = new Float32Array(start + signal.length + Math.round(0.25 * sampleRate));
-    for (let i = 0; i < samples.length; i++) samples[i] = (Math.random() - 0.5) * 0.0003;
-    for (let i = 0; i < signal.length; i++) samples[start + i] += 0.5 * signal[i];
-    for (const distance of distances) {
-      const shift = start + Math.round(2 * distance * sampleRate / soundSpeed);
-      const gain = 0.035 / Math.sqrt(Math.max(near, distance));
-      for (let i = 0; i < signal.length; i++) samples[shift + i] += gain * signal[i];
-    }
-    return samples;
-  }
-
-  return Object.freeze({ probe, analyze, simulate });
+  return Object.freeze({ probe, analyze, pulseTimes: Object.freeze(pulseTimes) });
 })();

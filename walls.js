@@ -1,240 +1,209 @@
 globalThis.WallFit = (() => {
   "use strict";
 
-  const minPositions = 6;
-  const matchRadius = 0.12;
+  const rad = Math.PI / 180;
+  const minRadius = 0.25;
+  const maxRadius = 0.70;
+  const matchWindow = 0.11;
 
-  function positions(raw) {
+  function bearings(raw) {
     const points = [];
-    if (!Array.isArray(raw) || raw.length > 32) return points;
-    for (const point of raw) {
-      if (!Number.isFinite(point?.x) || !Number.isFinite(point.y)
-          || Math.abs(point.x) > 100 || Math.abs(point.y) > 100
-          || !Array.isArray(point.peaks) || point.peaks.length > 16) continue;
-      if (points.some(p => Math.hypot(p.x - point.x, p.y - point.y) < 0.12)) continue;
-      const peaks = point.peaks.filter(peak =>
+    if (!Array.isArray(raw)) return points;
+    for (const p of raw.slice(-72).reverse()) {
+      if (!Number.isFinite(p?.yaw) || !Array.isArray(p.peaks) || p.peaks.length > 16) continue;
+      const x = Math.sin(p.yaw);
+      const y = Math.cos(p.yaw);
+      if (points.some(q => q.x * x + q.y * y > Math.cos(8 * rad))) continue;
+      const peaks = p.peaks.filter(peak =>
         Number.isFinite(peak?.distance) && peak.distance >= 0.5 && peak.distance <= 6
         && Number.isFinite(peak.strength) && peak.strength > 0 && peak.strength <= 1
-      ).map(peak => ({ distance: peak.distance }));
-      points.push({ x: point.x, y: point.y, peaks });
+      );
+      if (peaks.length) points.push({ x, y, yaw: Math.atan2(x, y), peaks });
     }
-    return points;
+    return points.sort((a, b) => a.yaw - b.yaw);
   }
 
-  function nearest(point, distance, radius) {
+  function coverage(points) {
+    let gap = points[0].yaw + 2 * Math.PI - points[points.length - 1].yaw;
+    for (let i = 1; i < points.length; i++) {
+      gap = Math.max(gap, points[i].yaw - points[i - 1].yaw);
+    }
+    return 2 * Math.PI - gap;
+  }
+
+  function nearest(p, distance, window) {
     let closest;
-    for (const peak of point.peaks) {
+    for (const peak of p.peaks) {
       const error = Math.abs(peak.distance - distance);
-      if (error < radius) {
+      if (error < window) {
+        window = error;
         closest = peak;
-        radius = error;
       }
     }
     return closest;
   }
 
-  function centroid(points) {
-    let x = 0;
-    let y = 0;
-    for (const p of points) {
-      x += p.x;
-      y += p.y;
-    }
-    return { x: x / points.length, y: y / points.length };
-  }
-
-  function minorVariance(points) {
-    const center = centroid(points);
-    let xx = 0;
-    let xy = 0;
-    let yy = 0;
-    for (const point of points) {
-      const x = point.x - center.x;
-      const y = point.y - center.y;
-      xx += x * x;
-      xy += x * y;
-      yy += y * y;
-    }
-    return (xx + yy - Math.hypot(xx - yy, 2 * xy)) / (2 * points.length);
-  }
-
   function seeds(points, minimum) {
-    const radius = Math.max(...points.map(p => Math.hypot(p.x, p.y)));
-    const steps = Math.min(720, Math.max(180, Math.ceil(150 * radius)));
+    const bin = 0.04;
+    const votes = new Float32Array(172);
     const candidates = [];
-    for (let i = 0; i < steps; i++) {
-      const angle = i * 2 * Math.PI / steps;
-      const nx = Math.cos(angle);
-      const ny = Math.sin(angle);
-      const offsets = new Set();
-      let boundary = 0;
-      for (const p of points) {
-        p.projection = nx * p.x + ny * p.y;
-        boundary = Math.max(boundary, p.projection);
-        for (const peak of p.peaks) {
-          offsets.add(Math.round((p.projection + peak.distance) / 0.04) * 0.04);
-        }
-      }
-      for (const d of offsets) {
-        if (d <= boundary) continue;
-        let support = 0;
-        let score = 0;
+    for (let i = -11; i <= 11; i++) {
+      const ax = i * 0.065;
+      for (let j = -11; j <= 11; j++) {
+        const ay = j * 0.065;
+        const radius = Math.hypot(ax, ay);
+        if (radius < minRadius - 0.04 || radius > maxRadius + 0.04) continue;
+        votes.fill(0);
         for (const p of points) {
-          const predicted = d - p.projection;
-          const peak = nearest(p, predicted, matchRadius);
-          if (!peak) continue;
-          support++;
-          score += (1 - ((peak.distance - predicted) / matchRadius) ** 2) ** 2;
+          const shift = ax * p.x + ay * p.y;
+          for (const peak of p.peaks) {
+            const offset = shift + peak.distance;
+            const index = Math.round(offset / bin);
+            for (let k = Math.max(0, index - 2); k <= index + 2; k++) {
+              votes[k] += (1 - ((bin * k - offset) / matchWindow) ** 2) ** 2;
+            }
+          }
         }
-        if (support >= minimum && score >= 0.72 * minimum) {
-          candidates.push({ angle, nx, ny, d, score });
+        for (let k = Math.ceil(radius / bin); k < votes.length - 1; k++) {
+          const score = votes[k];
+          if (score >= 0.72 * minimum && score >= votes[k - 1] && score > votes[k + 1]) {
+            candidates.push({ ax, ay, d: k * bin, score });
+          }
         }
       }
     }
     const distinct = [];
-    const angleLimit = Math.cos(6 * Math.PI / steps);
     for (const c of candidates.sort((a, b) => b.score - a.score)) {
-      if (distinct.some(q => Math.abs(c.d - q.d) < 0.065
-          && c.nx * q.nx + c.ny * q.ny > angleLimit)) continue;
+      if (distinct.some(q => Math.abs(q.d - c.d) < 0.08
+          && Math.abs(q.ax - c.ax) < 0.08 && Math.abs(q.ay - c.ay) < 0.08)) continue;
       distinct.push(c);
-      if (distinct.length === 128) break;
+      if (distinct.length === 96) break;
     }
     return distinct;
   }
 
-  function refine(points, candidate) {
-    let { angle, d } = candidate;
-    for (let k = 0; k < 7; k++) {
-      const nx = Math.cos(angle);
-      const ny = Math.sin(angle);
-      let total = 0;
-      let sumT = 0;
-      let sumT2 = 0;
-      let sumE = 0;
-      let sumTE = 0;
+  function refine(points, { ax, ay, d }) {
+    for (let k = 0; k < 6; k++) {
+      let sum = 0, x = 0, y = 0, r = 0;
+      let xx = 0, yy = 0, xy = 0, xr = 0, yr = 0;
       for (const p of points) {
-        const predicted = d - nx * p.x - ny * p.y;
-        const peak = nearest(p, predicted, matchRadius);
+        const expected = d - ax * p.x - ay * p.y;
+        const peak = nearest(p, expected, matchWindow);
         if (!peak) continue;
-        const e = peak.distance - predicted;
-        const t = nx * p.y - ny * p.x;
-        const weight = 0.04 / Math.max(0.04, Math.abs(e));
-        total += weight;
-        sumT += weight * t;
-        sumT2 += weight * t * t;
-        sumE += weight * e;
-        sumTE += weight * t * e;
+        const weight = 0.035 / Math.max(0.035, Math.abs(peak.distance - expected));
+        sum += weight;
+        x += p.x * weight;
+        y += p.y * weight;
+        r += peak.distance * weight;
+        xx += p.x * p.x * weight;
+        yy += p.y * p.y * weight;
+        xy += p.x * p.y * weight;
+        xr += p.x * peak.distance * weight;
+        yr += p.y * peak.distance * weight;
       }
-      const determinant = total * sumT2 - sumT * sumT;
-      if (determinant < 0.01) break;
-      const turn = (sumT * sumE - total * sumTE) / determinant;
-      const shift = (sumE + sumT * turn) / total;
-      angle += turn;
-      d += shift;
-      if (Math.abs(turn) + Math.abs(shift) < 1e-6) break;
+      if (sum < 4) return;
+      xx -= x * x / sum;
+      yy -= y * y / sum;
+      xy -= x * y / sum;
+      xr -= x * r / sum;
+      yr -= y * r / sum;
+      const variance = (xx + yy - Math.hypot(xx - yy, 2 * xy)) / (2 * sum);
+      if (variance < 0.07) return;
+      const determinant = xx * yy - xy * xy;
+      ax = (xy * yr - yy * xr) / determinant;
+      ay = (xy * xr - xx * yr) / determinant;
+      d = (r + ax * x + ay * y) / sum;
     }
-    return { nx: Math.cos(angle), ny: Math.sin(angle), d };
+    const radius = Math.hypot(ax, ay);
+    if (radius < minRadius - 0.015 || radius > maxRadius + 0.015 || d <= radius) return;
+    return { nx: ax / radius, ny: ay / radius, d, radius };
   }
 
-  function tracksMovement(points, matches, { nx, ny, d }) {
-    const distances = matches.map(m => m.peak.distance);
-    if (Math.max(...distances) - Math.min(...distances) < 0.42) return false;
+  function tracksRotation(points, matches) {
+    const ranges = matches.map(m => m.peak.distance).sort((a, b) => a - b);
+    if (ranges[ranges.length - 2] - ranges[1] < 0.23) return false;
     let persistence = 0;
-    for (const distance of distances) {
-      let shifted = 0;
-      let unchanged = 0;
+    for (const range of ranges) {
+      let shifted = 0, unchanged = 0;
       for (const p of points) {
-        const predicted = d - nx * p.x - ny * p.y;
-        if (Math.abs(predicted - distance) < 0.18) continue;
+        if (Math.abs(p.expected - range) < 0.15) continue;
         shifted++;
-        if (nearest(p, distance, 0.09)) unchanged++;
+        if (nearest(p, range, 0.075)) unchanged++;
       }
       persistence += shifted ? unchanged / shifted : 1;
     }
-    return persistence < matches.length / 2;
+    return persistence < matches.length * 0.46;
   }
 
   function evaluate(points, plane, minimum) {
-    const { nx, ny, d } = plane;
+    if (!plane) return;
+    const { nx, ny, d, radius } = plane;
     const matches = [];
     let squaredError = 0;
     let density = 0;
     for (const p of points) {
-      const predicted = d - nx * p.x - ny * p.y;
-      if (predicted <= 0) return;
-      const peak = nearest(p, predicted, matchRadius);
-      const nearby = p.peaks.filter(q => q !== peak && Math.abs(q.distance - predicted) < 1).length;
-      density += Math.max(nearby / 2, p.peaks.length / 5.5);
+      const projection = nx * p.x + ny * p.y;
+      p.expected = d - radius * projection;
+      const peak = nearest(p, p.expected, matchWindow);
+      const nearby = p.peaks.filter(q => q !== peak && Math.abs(q.distance - p.expected) < 0.75).length;
+      density += Math.max(nearby / 1.5, p.peaks.length / 5.5);
       if (!peak) continue;
-      const delta = peak.distance - predicted;
+      const delta = peak.distance - p.expected;
       squaredError += delta * delta;
-      matches.push({ point: p, peak, delta, tangent: nx * p.y - ny * p.x });
+      matches.push({ peak, delta, projection, yaw: p.yaw, tangent: radius * (nx * p.y - ny * p.x) });
     }
     const support = matches.length;
-    if (support < minimum || minorVariance(matches.map(m => m.point)) < 0.02) return;
-    const error = Math.sqrt(squaredError / support);
-    if (error > 0.045) return;
-
-    const sigma = Math.max(0.015, Math.sqrt(squaredError / (support - 2)));
+    if (support < minimum || coverage(matches) < 180 * rad - 1e-6
+        || squaredError > support * 0.045 ** 2) return;
+    const sigma = Math.max(0.015, Math.sqrt(squaredError / (support - 3)));
     const contrast = points.length / (density * sigma * Math.sqrt(2 * Math.PI));
-    let score = (points.length - support) * Math.log(0.25);
+    let score = (points.length - support) * Math.log(0.30);
     for (const { delta } of matches) {
-      score += Math.log(0.25 + 0.75 * contrast * Math.exp(-0.5 * (delta / sigma) ** 2));
+      score += Math.log(0.30 + 0.70 * contrast * Math.exp(-0.5 * (delta / sigma) ** 2));
     }
-    if (score < 13.5 || !tracksMovement(points, matches, plane)) return;
-
+    if (score < 17 || !tracksRotation(points, matches)) return;
     const tangents = matches.map(m => m.tangent);
     const contact = t => [d * nx - t * ny, d * ny + t * nx];
     return {
-      nx, ny, d, support, error, score, matches,
+      nx, ny, d, radius, support, score, matches,
       start: contact(Math.min(...tangents)), end: contact(Math.max(...tangents))
     };
   }
 
-  function compatibleWalls(planes) {
+  function independent(planes) {
     const selected = [];
-    const usedPeaks = new Set();
+    const used = new Set();
     for (const p of planes.sort((a, b) => b.score - a.score)) {
-      const overlap = p.matches.filter(m => usedPeaks.has(m.peak)).length;
-      if (overlap > 0.6 * p.support) continue;
-      if (selected.some(q => p.nx * q.nx + p.ny * q.ny > 0.97
-          && Math.abs(q.d - p.d) < 0.2)) continue;
+      if (selected.some(q => p.nx * q.nx + p.ny * q.ny > 0.96 && Math.abs(q.d - p.d) < 0.20)) continue;
+      if (p.matches.filter(m => used.has(m.peak)).length > p.support / 2) continue;
       selected.push(p);
-      for (const m of p.matches) usedPeaks.add(m.peak);
+      for (const m of p.matches) used.add(m.peak);
     }
-    return selected.filter(p => !selected.some(q =>
-      q !== p && [p.start, p.end].every(([x, y]) => q.nx * x + q.ny * y > q.d + 0.08)
-    ));
+    return selected;
   }
 
   function solve(raw) {
-    const points = positions(raw);
-    const empty = reason => ({ walls: [], reason });
-    if (points.length < minPositions) return empty("Нужны замеры хотя бы в шести разных точках.");
-    if (minorVariance(points) < 0.025) {
-      return empty("Распредели точки по ширине и глубине квадрата 1 × 1 м.");
+    const points = bearings(raw);
+    if (points.length < 12 || coverage(points) < 210 * rad - 1e-6) return [];
+    const minimum = Math.max(10, Math.ceil(0.6 * points.length));
+    const planes = independent(seeds(points, minimum)
+      .map(seed => evaluate(points, refine(points, seed), minimum)).filter(Boolean));
+    if (!planes.length) return [];
+    const radii = planes.map(p => p.radius).sort((a, b) => a - b);
+    const median = (radii[Math.floor((radii.length - 1) / 2)] + radii[Math.floor(radii.length / 2)]) / 2;
+    const radius = Math.max(minRadius, Math.min(maxRadius, median));
+    const agreed = [];
+    for (const p of planes) {
+      if (Math.abs(p.radius - radius) > 0.045) continue;
+      const mean = p.matches.reduce((sum, m) => sum + m.projection, 0) / p.support;
+      const d = p.d + (radius - p.radius) * mean;
+      const fit = evaluate(points, { nx: p.nx, ny: p.ny, d, radius }, minimum);
+      if (fit) agreed.push(fit);
     }
-    const center = centroid(points);
-    for (const p of points) {
-      p.x -= center.x;
-      p.y -= center.y;
-    }
-    const minimum = Math.max(minPositions, Math.ceil(points.length * 0.65));
-    if (points.filter(p => p.peaks.length).length < minimum) {
-      return empty("Мало точек с эхом. Попробуй провести замеры ближе к стене.");
-    }
-    const planes = seeds(points, minimum)
-      .map(c => evaluate(points, refine(points, c), minimum))
-      .filter(Boolean);
-    const move = ([x, y]) => [x + center.x, y + center.y];
-    const walls = compatibleWalls(planes).map(({ nx, ny, d, support, error, start, end }) => ({
-      nx, ny, d: d + nx * center.x + ny * center.y, support, error,
-      start: move(start), end: move(end)
-    }));
-    if (!walls.length) {
-      return empty("Эхо не удалось связать со стенами. Проверь расстояния между точками и держи телефон на одной высоте.");
-    }
-    return { walls, reason: "" };
+    if (agreed.length <= planes.length / 2) return [];
+    return agreed.filter(p => !agreed.some(q =>
+      q !== p && [p.start, p.end].every(([x, y]) => q.nx * x + q.ny * y > q.d + 0.08)
+    )).map(({ nx, ny, d, start, end, support }) => ({ nx, ny, d, radius, start, end, support }));
   }
 
   return Object.freeze({ solve });

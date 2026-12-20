@@ -2,7 +2,7 @@ globalThis.Attitude = (() => {
   "use strict";
 
   const radians = Math.PI / 180;
-  let pose = level(0, 0);
+  let pose = initialPose();
   let heading;
   let offset = 0;
   let validUntil = 0;
@@ -12,17 +12,8 @@ globalThis.Attitude = (() => {
     return Math.atan2(Math.sin(angle), Math.cos(angle));
   }
 
-  function level(yaw, pitch) {
-    const s = Math.sin(yaw);
-    const c = Math.cos(yaw);
-    const sp = Math.sin(pitch);
-    const cp = Math.cos(pitch);
-    return {
-      yaw, pitch,
-      right: [c, -s, 0],
-      up: [-s * sp, -c * sp, cp],
-      forward: [s * cp, c * cp, sp]
-    };
+  function initialPose() {
+    return { yaw: 0, pitch: 0, right: [1, 0, 0], up: [0, 0, 1], forward: [0, 1, 0] };
   }
 
   function rotate(basis, angle) {
@@ -79,7 +70,7 @@ globalThis.Attitude = (() => {
   function stop() {
     generation++;
     window.removeEventListener("deviceorientation", fromBrowser);
-    pose = level(0, 0);
+    pose = initialPose();
     offset = 0;
     heading = undefined;
     validUntil = 0;
@@ -104,18 +95,5 @@ globalThis.Attitude = (() => {
     return { ...pose, tracked: performance.now() < validUntil };
   }
 
-  function zero(yaw = 0) {
-    if (!Number.isFinite(yaw)) return;
-    yaw = wrap(yaw);
-    if (heading !== undefined) offset = wrap(yaw - heading);
-    pose = { ...rotate(pose, yaw - pose.yaw), yaw, pitch: pose.pitch };
-  }
-
-  function drag(yawDelta, pitchDelta) {
-    if (read().tracked || !Number.isFinite(yawDelta) || !Number.isFinite(pitchDelta)) return;
-    const pitch = Math.max(-Math.PI / 2, Math.min(Math.PI / 2, pose.pitch + pitchDelta));
-    pose = level(wrap(pose.yaw + yawDelta), pitch);
-  }
-
-  return Object.freeze({ start, stop, read, zero, drag });
+  return Object.freeze({ start, stop, read });
 })();
